@@ -1,0 +1,147 @@
+services:
+  - type: web
+    name: raffle-draw-demo
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: PORT
+        value: 10000
+
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "CommonJS",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true
+  }
+}
+
+{
+  "name": "raffle-draw-demo",
+  "version": "1.0.0",
+  "main": "raffle-demo.ts",
+  "type": "commonjs",
+  "scripts": {
+    "start": "ts-node raffle-demo.ts"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "socket.io": "^4.7.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.11",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.4"
+  }
+}
+
+import express from 'express';
+import http from 'http';
+import { Server as IOServer } from 'socket.io';
+import cors from 'cors';
+import crypto from 'crypto';
+
+const app = express();
+const server = http.createServer(app);
+const io = new IOServer(server, { cors: { origin: '*' } });
+
+app.use(cors());
+app.use(express.json());
+
+interface Entry {
+  id: string;
+  name: string;
+  tickets: number;
+  createdAt: string;
+}
+
+const entries: Entry[] = [];
+
+app.get('/', (req, res) => {
+  res.send(`<!DOCTYPE html>
+<html>
+<head>
+<title>Raffle Draw Demo</title>
+<style>
+body { font-family: sans-serif; padding: 20px; }
+input, button { margin: 5px; padding: 5px; }
+#winner { margin-top: 15px; }
+.winner { color: green; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>🎟️ Raffle Draw Demo</h1>
+<form id="entryForm">
+<input id="name" placeholder="Your name" required />
+<input id="tickets" type="number" value="1" min="1" />
+<button type="submit">Enter</button>
+</form>
+<div id="entries"></div>
+<button id="draw">🎯 Draw Winner (admin)</button>
+<div id="winner"></div>
+<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+<script>
+const socket = io();
+const form = document.getElementById('entryForm');
+const entriesDiv = document.getElementById('entries');
+const drawBtn = document.getElementById('draw');
+const winnerDiv = document.getElementById('winner');
+
+socket.on('update', (entries) => {
+  entriesDiv.innerHTML = '<h3>Entries:</h3>' + entries.map(e => `${e.name} (${e.tickets})`).join('<br>');
+});
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('name').value;
+  const tickets = Number(document.getElementById('tickets').value);
+  await fetch('/api/enter', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, tickets })
+  });
+  form.reset();
+});
+
+drawBtn.addEventListener('click', async () => {
+  const res = await fetch('/api/draw', { method: 'POST' });
+  const j = await res.json();
+  winnerDiv.innerHTML = j.error ? `<span style='color:red'>${j.error}</span>` : `<div class='winner'>Winner: ${j.winner.name}</div>`;
+});
+</script>
+</body>
+</html>`);
+});
+
+app.get('/api/entries', (req, res) => res.json(entries));
+
+app.post('/api/enter', (req, res) => {
+  const { name, tickets } = req.body;
+  if (!name || !tickets || tickets <= 0) return res.status(400).json({ error: 'invalid input' });
+  const entry: Entry = { id: crypto.randomUUID(), name, tickets, createdAt: new Date().toISOString() };
+  entries.push(entry);
+  io.emit('update', entries);
+  res.json(entry);
+});
+
+app.post('/api/draw', (req, res) => {
+  if (!entries.length) return res.json({ error: 'no entries yet' });
+  const totalTickets = entries.reduce((acc, e) => acc + e.tickets, 0);
+  const rand = crypto.randomInt(0, totalTickets);
+  let sum = 0;
+  for (const e of entries) {
+    sum += e.tickets;
+    if (rand < sum) return res.json({ winner: { name: e.name, tickets: e.tickets } });
+  }
+});
+
+io.on('connection', (socket) => socket.emit('update', entries));
+
+const PORT = process.env.PORT || 4000;
+server.listen(PORT, () => console.log(`Raffle demo running at http://localhost:${PORT}`));
